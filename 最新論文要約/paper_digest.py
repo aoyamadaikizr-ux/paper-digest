@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from google import genai
+from google.genai import types
+
+
+@dataclass
+class FullTextPaper:
+    source: str
+    uid: str
+    title: str
+    journal: str
+    url: str
+    published: str
+    abstract: str
+    full_text: str
+
+
+def _fetch_text(url: str, timeout: int = 25) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "CardioPharmDigest/1.0 (mailto:researcher@example.com)"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _clean_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def _extract_pmc_full_text(pmcid: str, email: str) -> str:
+    numeric_id = pmcid.replace("PMC", "").strip()
+    if not numeric_id:
+        return ""
+
+    params = {
+        "db": "pmc",
+        "id": numeric_id,
+        "retmode": "xml",
+        "tool": "cardio_pharm_digest",
+        "email": email,
+    }
+    url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?{urllib.parse.urlencode(params)}"
+    root = ET.fromstring(_fetch_text(url, timeout=30))
+    body = root.find(".//body")
+    if body is None:
+        return ""
+
+    sections: list[str] = []
+    for sec in body.findall("./sec"):
+        sec_title_el = sec.find("./title")
+        sec_title = _clean_ws("".join(sec_title_el.itertext())) if sec_title_el is not None else "Section"
+        paras = [_clean_ws("".join(p.itertext())) for p in sec.findall(".//p")]
+        paras = [p for p in paras if p]
+        if paras:
+            sections.append(f"### {sec_title}\n" + "\n".join(paras))
+
+    if sections:
+        return "\n\n".join(sections)
+
+    paras = [_clean_ws("".join(p.itertext())) for p in body.findall(".//p")]
+    return "\n".join([p for p in paras if p])
+
+
+def fetch_open_pubmed_pmc(
+    query: str,
+    retmax: int = 10,
+    email: str = "researcher@example.com",
+) -> list[FullTextPaper]:
+    base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+    open_query = f"({query}) AND (free full text[filter]) AND (pubmed pmc[sb])"
+    search_params = {
+        "db": "pubmed",
+        "term": open_query,
+        "retmax": str(retmax),
+        "sort": "pub_date",
+        "retmode": "json",
+        "tool": "cardio_pharm_digest",
+        "email": email,
+    }
+    search_data = json.loads(_fetch_text(f"{base}/esearch.fcgi?{urllib.parse.urlencode(search_params)}"))
+    pmids = search_data.get("esearchresult", {}).get("idlist", [])
+    if not pmids:
+        return []
+
+    time.sleep(0.4)
+    fetch_params = {
+        "db": "pubmed",
+        "id": ",".join(pmids),
+        "retmode": "xml",
+        "tool": "cardio_pharm_digest",
+        "email": email,
+    }
+    root = ET.fromstring(_fetch_text(f"{base}/efetch.fcgi?{urllib.parse.urlencode(fetch_params)}"))
+
+    papers: list[FullTextPaper] = []
+    for article in root.findall(".//PubmedArticle"):
+        pmid = _clean_ws(article.findtext(".//PMID") or "")
+        pmcid = ""
+        for aid in article.findall(".//PubmedData/ArticleIdList/ArticleId"):
+            if aid.attrib.get("IdType") == "pmc":
+                pmcid = _clean_ws(aid.text or "")
+                break
+        if not pmcid:
+            continue
+
+        title_el = article.find(".//ArticleTitle")
+        title = _clean_ws("".join(title_el.itertext())) if title_el is not None else ""
+        journal = _clean_ws(article.findtext(".//Journal/Title") or "")
+        pub_year = _clean_ws(article.findtext(".//Journal/JournalIssue/PubDate/Year") or "")
+        abs_parts = [_clean_ws("".join(el.itertext())) for el in article.findall(".//Abstract/AbstractText")]
+        abstract = "\n".join([p for p in abs_parts if p])
+
+        time.sleep(0.4)
+        try:
+            full_text = _extract_pmc_full_text(pmcid, email=email)
+        except Exception as exc:
+            print(f"[WARN] PMC本文取得失敗 ({pmcid}): {exc}")
+            full_text = ""
+
+        if len(full_text) >= 1500:
+            papers.append(
+                FullTextPaper(
+                    source="pubmed_pmc",
+                    uid=f"pmc:{pmcid}",
+                    title=title,
+                    journal=journal,
+                    url=f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/",
+                    published=pub_year,
+                    abstract=abstract,
+                    full_text=full_text,
+                )
+            )
+    return papers
+
+
+class SeenStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.seen: set[str] = set()
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.seen = set(data.get("seen_uids", []))
+
+    def filter_new(self, papers: list[FullTextPaper]) -> list[FullTextPaper]:
+        return [p for p in papers if p.uid and p.uid not in self.seen]
+
+    def mark_seen(self, papers: list[FullTextPaper]) -> None:
+        for p in papers:
+            if p.uid:
+                self.seen.add(p.uid)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(
+            json.dumps({"seen_uids": sorted(self.seen)}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+
+SUMMARY_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "notability_score": {
+            "type": "INTEGER",
+            "description": "循環器薬剤師にとっての注目度スコア（0〜10の整数）",
+        },
+        "notability_reason": {
+            "type": "STRING",
+            "description": "注目度の選定理由（日本語・英語問わず明快に記載）",
+        },
+        "background": {
+            "type": "STRING",
+            "description": "背景（日本語・英語問わず記載）",
+        },
+        "population": {
+            "type": "STRING",
+            "description": "対象（日本語・英語問わず記載）",
+        },
+        "methods": {
+            "type": "STRING",
+            "description": "方法（日本語・英語問わず記載）",
+        },
+        "statistical_methods": {
+            "type": "STRING",
+            "description": "統計手法（日本語・英語問わず記載）",
+        },
+        "primary_outcome_results": {
+            "type": "STRING",
+            "description": "主要評価の結果（日本語・英語問わず記載）",
+        },
+        "secondary_outcome_results": {
+            "type": "STRING",
+            "description": "副次評価の結果（日本語・英語問わず記載）",
+        },
+        "discussion": {
+            "type": "STRING",
+            "description": "考察（日本語・英語問わず記載）",
+        },
+        "limitations": {
+            "type": "STRING",
+            "description": "限界（日本語・英語問わず記載）",
+        },
+    },
+    "required": [
+        "notability_score",
+        "notability_reason",
+        "background",
+        "population",
+        "methods",
+        "statistical_methods",
+        "primary_outcome_results",
+        "secondary_outcome_results",
+        "discussion",
+        "limitations",
+    ],
+}
+
+
+def _truncate_full_text(text: str, max_chars: int = 45000) -> str:
+    if len(text) <= max_chars:
+        return text
+    head = int(max_chars * 0.7)
+    tail = max_chars - head
+    return text[:head] + "\n\n...[中略]...\n\n" + text[-tail:]
+
+
+def summarize_full_paper(client: genai.Client, paper: FullTextPaper, model: str = "gemini-2.5-flash") -> dict:
+    body_text = _truncate_full_text(paper.full_text)
+    prompt = f"""
+以下のオープンアクセス論文の本文を読み、循環器薬剤師に関連する薬物療法・安全性・用量/切替/中止・臨床実践の情報を優先的に抽出し、指定された8項目と注目度（0〜10点）を出力してください。
+
+【出力ルール】
+1. 言語は日本語・英語を問いません。専門用語や論文中の表現・数値（HR、OR、RR、95%CI、p値、薬剤名、用量など）は分かりやすく正確な形でそのまま含めて構いません。
+2. 本文に記載がない項目は推測せず「記載なし / Not stated in text」のように明記してください。
+
+Title: {paper.title}
+Journal: {paper.journal}
+Published: {paper.published}
+URL: {paper.url}
+
+=== Abstract ===
+{paper.abstract}
+
+=== Full Text ===
+{body_text}
+""".strip()
+
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=SUMMARY_SCHEMA,
+            temperature=0.1,
+        ),
+    )
+    parsed = json.loads(response.text)
+    parsed["title"] = paper.title
+    parsed["journal"] = paper.journal
+    parsed["url"] = paper.url
+    parsed["published"] = paper.published
+    return parsed
+
+
+def build_obsidian_markdown(date_str: str, ranked_summaries: list[dict]) -> str:
+    lines = [
+        "---",
+        f"date: {date_str}",
+        "tags:",
+        "  - 最新論文要約",
+        "  - 循環器薬剤師",
+        "  - open-access",
+        "---",
+        "",
+        f"# {date_str} 循環器薬剤師向け 注目論文要約",
+        "",
+    ]
+    if not ranked_summaries:
+        lines.append("本日の新規オープンアクセス注目論文はありませんでした。")
+        return "\n".join(lines)
+
+    for idx, item in enumerate(ranked_summaries, start=1):
+        lines.extend([
+            f"## {idx}. {item['title']}（注目度: {item['notability_score']}/10）",
+            "",
+            f"- **掲載誌**: {item['journal']} | **公開**: {item['published'] or '不明'}",
+            f"- **本文URL**: {item['url']}",
+            f"- **注目理由**: {item['notability_reason']}",
+            "",
+            f"### 背景\n{item['background']}",
+            f"### 対象\n{item['population']}",
+            f"### 方法\n{item['methods']}",
+            f"### 統計手法\n{item['statistical_methods']}",
+            f"### 主要評価の結果\n{item['primary_outcome_results']}",
+            f"### 副次評価の結果\n{item['secondary_outcome_results']}",
+            f"### 考察\n{item['discussion']}",
+            f"### 限界\n{item['limitations']}",
+            "",
+            "---",
+            "",
+        ])
+    return "\n".join(lines)
+
+
+def main() -> None:
+    if not os.environ.get("GEMINI_API_KEY"):
+        raise RuntimeError("環境変数 GEMINI_API_KEY が設定されていません。")
+
+    jst = ZoneInfo("Asia/Tokyo")
+    date_str = datetime.now(jst).strftime("%Y-%m-%d")
+
+    repo_root = Path(__file__).resolve().parent.parent
+    out_dir = repo_root / "最新論文要約"
+    state_path = repo_root / "state" / "seen_papers.json"
+
+    store = SeenStore(state_path)
+    client = genai.Client()
+
+    cardio_pharm_query = (
+        '("heart failure" OR "atrial fibrillation" OR "percutaneous coronary intervention" OR "cardio-oncology") '
+        'AND ("pharmacotherapy" OR "drug therapy" OR "anticoagulant" OR "antiplatelet" OR "sacubitril" OR "ARNIs" OR "cardiotoxicity" OR "adherence" OR "dosing")'
+    )
+    candidates = fetch_open_pubmed_pmc(cardio_pharm_query, retmax=10)
+    new_papers = store.filter_new(candidates)
+
+    summaries: list[dict] = []
+    for paper in new_papers:
+        try:
+            summaries.append(summarize_full_paper(client, paper))
+            time.sleep(1.0)
+        except Exception as exc:
+            print(f"[WARN] 要約失敗 ({paper.uid}): {exc}")
+
+    high_notability = [s for s in summaries if s.get("notability_score", 0) >= 7]
+    selected = high_notability if high_notability else summaries
+    selected.sort(key=lambda x: x.get("notability_score", 0), reverse=True)
+    top_papers = selected[:5]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    md_path = out_dir / f"{date_str}_注目論文要約.md"
+    md_path.write_text(build_obsidian_markdown(date_str, top_papers), encoding="utf-8")
+
+    store.mark_seen(new_papers)
+    print(f"保存完了: {md_path}（新着 {len(new_papers)} 件 / 掲載 {len(top_papers)} 件）")
+
+
+if __name__ == "__main__":
+    main()

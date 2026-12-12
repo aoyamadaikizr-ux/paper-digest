@@ -28,10 +28,20 @@ class FullTextPaper:
     full_text: str
 
 
+@dataclass(frozen=True)
+class DomainConfig:
+    key: str
+    label: str
+    tag: str
+    query: str
+    file_suffix: str
+    focus_prompt: str
+
+
 def _fetch_text(url: str, timeout: int = 25) -> str:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "CardioPharmDigest/1.0 (mailto:researcher@example.com)"},
+        headers={"User-Agent": "CardioEpilepsyPharmDigest/1.0 (mailto:researcher@example.com)"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
@@ -50,7 +60,7 @@ def _extract_pmc_full_text(pmcid: str, email: str) -> str:
         "db": "pmc",
         "id": numeric_id,
         "retmode": "xml",
-        "tool": "cardio_pharm_digest",
+        "tool": "cardio_epilepsy_pharm_digest",
         "email": email,
     }
     url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?{urllib.parse.urlencode(params)}"
@@ -88,7 +98,7 @@ def fetch_open_pubmed_pmc(
         "retmax": str(retmax),
         "sort": "pub_date",
         "retmode": "json",
-        "tool": "cardio_pharm_digest",
+        "tool": "cardio_epilepsy_pharm_digest",
         "email": email,
     }
     search_data = json.loads(_fetch_text(f"{base}/esearch.fcgi?{urllib.parse.urlencode(search_params)}"))
@@ -101,14 +111,13 @@ def fetch_open_pubmed_pmc(
         "db": "pubmed",
         "id": ",".join(pmids),
         "retmode": "xml",
-        "tool": "cardio_pharm_digest",
+        "tool": "cardio_epilepsy_pharm_digest",
         "email": email,
     }
     root = ET.fromstring(_fetch_text(f"{base}/efetch.fcgi?{urllib.parse.urlencode(fetch_params)}"))
 
     papers: list[FullTextPaper] = []
     for article in root.findall(".//PubmedArticle"):
-        pmid = _clean_ws(article.findtext(".//PMID") or "")
         pmcid = ""
         for aid in article.findall(".//PubmedData/ArticleIdList/ArticleId"):
             if aid.attrib.get("IdType") == "pmc":
@@ -169,63 +178,64 @@ class SeenStore:
         )
 
 
-SUMMARY_SCHEMA = {
-    "type": "OBJECT",
-    "properties": {
-        "notability_score": {
-            "type": "INTEGER",
-            "description": "循環器薬剤師にとっての注目度スコア（0〜10の整数）",
+def build_summary_schema(domain_label: str) -> dict:
+    return {
+        "type": "OBJECT",
+        "properties": {
+            "notability_score": {
+                "type": "INTEGER",
+                "description": f"{domain_label}薬剤師にとっての注目度スコア（0〜10の整数）",
+            },
+            "notability_reason": {
+                "type": "STRING",
+                "description": "注目度の選定理由（日本語・英語問わず明快に記載）",
+            },
+            "background": {
+                "type": "STRING",
+                "description": "背景（日本語・英語問わず記載）",
+            },
+            "population": {
+                "type": "STRING",
+                "description": "対象（日本語・英語問わず記載）",
+            },
+            "methods": {
+                "type": "STRING",
+                "description": "方法（日本語・英語問わず記載）",
+            },
+            "statistical_methods": {
+                "type": "STRING",
+                "description": "統計手法（日本語・英語問わず記載）",
+            },
+            "primary_outcome_results": {
+                "type": "STRING",
+                "description": "主要評価の結果（日本語・英語問わず記載）",
+            },
+            "secondary_outcome_results": {
+                "type": "STRING",
+                "description": "副次評価の結果（日本語・英語問わず記載）",
+            },
+            "discussion": {
+                "type": "STRING",
+                "description": "考察（日本語・英語問わず記載）",
+            },
+            "limitations": {
+                "type": "STRING",
+                "description": "限界（日本語・英語問わず記載）",
+            },
         },
-        "notability_reason": {
-            "type": "STRING",
-            "description": "注目度の選定理由（日本語・英語問わず明快に記載）",
-        },
-        "background": {
-            "type": "STRING",
-            "description": "背景（日本語・英語問わず記載）",
-        },
-        "population": {
-            "type": "STRING",
-            "description": "対象（日本語・英語問わず記載）",
-        },
-        "methods": {
-            "type": "STRING",
-            "description": "方法（日本語・英語問わず記載）",
-        },
-        "statistical_methods": {
-            "type": "STRING",
-            "description": "統計手法（日本語・英語問わず記載）",
-        },
-        "primary_outcome_results": {
-            "type": "STRING",
-            "description": "主要評価の結果（日本語・英語問わず記載）",
-        },
-        "secondary_outcome_results": {
-            "type": "STRING",
-            "description": "副次評価の結果（日本語・英語問わず記載）",
-        },
-        "discussion": {
-            "type": "STRING",
-            "description": "考察（日本語・英語問わず記載）",
-        },
-        "limitations": {
-            "type": "STRING",
-            "description": "限界（日本語・英語問わず記載）",
-        },
-    },
-    "required": [
-        "notability_score",
-        "notability_reason",
-        "background",
-        "population",
-        "methods",
-        "statistical_methods",
-        "primary_outcome_results",
-        "secondary_outcome_results",
-        "discussion",
-        "limitations",
-    ],
-}
+        "required": [
+            "notability_score",
+            "notability_reason",
+            "background",
+            "population",
+            "methods",
+            "statistical_methods",
+            "primary_outcome_results",
+            "secondary_outcome_results",
+            "discussion",
+            "limitations",
+        ],
+    }
 
 
 def _truncate_full_text(text: str, max_chars: int = 45000) -> str:
@@ -236,10 +246,16 @@ def _truncate_full_text(text: str, max_chars: int = 45000) -> str:
     return text[:head] + "\n\n...[中略]...\n\n" + text[-tail:]
 
 
-def summarize_full_paper(client: genai.Client, paper: FullTextPaper, model: str = "gemini-2.5-flash") -> dict:
+def summarize_full_paper(
+    client: genai.Client,
+    paper: FullTextPaper,
+    domain: DomainConfig,
+    model: str = "gemini-2.5-flash",
+) -> dict:
     body_text = _truncate_full_text(paper.full_text)
+    schema = build_summary_schema(domain.label)
     prompt = f"""
-以下のオープンアクセス論文の本文を読み、循環器薬剤師に関連する薬物療法・安全性・用量/切替/中止・臨床実践の情報を優先的に抽出し、指定された8項目と注目度（0〜10点）を出力してください。
+以下のオープンアクセス論文の本文を読み、{domain.focus_prompt}を優先的に抽出し、指定された8項目と注目度（0〜10点）を出力してください。
 
 【出力ルール】
 1. 言語は日本語・英語を問いません。専門用語や論文中の表現・数値（HR、OR、RR、95%CI、p値、薬剤名、用量など）は分かりやすく正確な形でそのまま含めて構いません。
@@ -262,7 +278,7 @@ URL: {paper.url}
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=SUMMARY_SCHEMA,
+            response_schema=schema,
             temperature=0.1,
         ),
     )
@@ -274,17 +290,17 @@ URL: {paper.url}
     return parsed
 
 
-def build_obsidian_markdown(date_str: str, ranked_summaries: list[dict]) -> str:
+def build_obsidian_markdown(date_str: str, domain: DomainConfig, ranked_summaries: list[dict]) -> str:
     lines = [
         "---",
         f"date: {date_str}",
         "tags:",
         "  - 最新論文要約",
-        "  - 循環器薬剤師",
+        f"  - {domain.tag}",
         "  - open-access",
         "---",
         "",
-        f"# {date_str} 循環器薬剤師向け 注目論文要約",
+        f"# {date_str} {domain.label}向け 注目論文要約",
         "",
     ]
     if not ranked_summaries:
@@ -314,6 +330,57 @@ def build_obsidian_markdown(date_str: str, ranked_summaries: list[dict]) -> str:
     return "\n".join(lines)
 
 
+DOMAINS: list[DomainConfig] = [
+    DomainConfig(
+        key="cardiology",
+        label="循環器薬剤師",
+        tag="循環器薬剤師",
+        file_suffix="注目論文要約.md",
+        focus_prompt="循環器薬剤師に関連する薬物療法・安全性・用量/切替/中止・臨床実践の情報",
+        query=(
+            '("heart failure" OR "atrial fibrillation" OR "percutaneous coronary intervention" OR "cardio-oncology") '
+            'AND ("pharmacotherapy" OR "drug therapy" OR "anticoagulant" OR "antiplatelet" OR "sacubitril" OR "ARNIs" OR "cardiotoxicity" OR "adherence" OR "dosing")'
+        ),
+    ),
+    DomainConfig(
+        key="epilepsy",
+        label="てんかん薬剤師",
+        tag="てんかん薬剤師",
+        file_suffix="てんかん注目論文要約.md",
+        focus_prompt="てんかん薬剤師に関連する抗てんかん発作薬（ASM）の選択・用量調整・TDM・薬物相互作用・有害事象・てんかん重積状態・臨床実践の情報",
+        query=(
+            '("epilepsy" OR "status epilepticus" OR "seizures") '
+            'AND ("antiseizure" OR "antiepileptic" OR "pharmacotherapy" OR "drug therapy" OR "therapeutic drug monitoring" OR "TDM" OR "drug interaction" OR "levetiracetam" OR "lacosamide" OR "perampanel" OR "brivaracetam" OR "valproate" OR "lamotrigine" OR "dosing")'
+        ),
+    ),
+]
+
+
+def run_domain(client: genai.Client, store: SeenStore, out_dir: Path, date_str: str, domain: DomainConfig) -> None:
+    candidates = fetch_open_pubmed_pmc(domain.query, retmax=10)
+    new_papers = store.filter_new(candidates)
+
+    summaries: list[dict] = []
+    for paper in new_papers:
+        try:
+            summaries.append(summarize_full_paper(client, paper, domain=domain))
+            time.sleep(1.0)
+        except Exception as exc:
+            print(f"[WARN] 要約失敗 ({domain.key} / {paper.uid}): {exc}")
+
+    high_notability = [s for s in summaries if s.get("notability_score", 0) >= 7]
+    selected = high_notability if high_notability else summaries
+    selected.sort(key=lambda x: x.get("notability_score", 0), reverse=True)
+    top_papers = selected[:5]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    md_path = out_dir / f"{date_str}_{domain.file_suffix}"
+    md_path.write_text(build_obsidian_markdown(date_str, domain, top_papers), encoding="utf-8")
+
+    store.mark_seen(new_papers)
+    print(f"[{domain.label}] 保存完了: {md_path}（新着 {len(new_papers)} 件 / 掲載 {len(top_papers)} 件）")
+
+
 def main() -> None:
     if not os.environ.get("GEMINI_API_KEY"):
         raise RuntimeError("環境変数 GEMINI_API_KEY が設定されていません。")
@@ -328,32 +395,8 @@ def main() -> None:
     store = SeenStore(state_path)
     client = genai.Client()
 
-    cardio_pharm_query = (
-        '("heart failure" OR "atrial fibrillation" OR "percutaneous coronary intervention" OR "cardio-oncology") '
-        'AND ("pharmacotherapy" OR "drug therapy" OR "anticoagulant" OR "antiplatelet" OR "sacubitril" OR "ARNIs" OR "cardiotoxicity" OR "adherence" OR "dosing")'
-    )
-    candidates = fetch_open_pubmed_pmc(cardio_pharm_query, retmax=10)
-    new_papers = store.filter_new(candidates)
-
-    summaries: list[dict] = []
-    for paper in new_papers:
-        try:
-            summaries.append(summarize_full_paper(client, paper))
-            time.sleep(1.0)
-        except Exception as exc:
-            print(f"[WARN] 要約失敗 ({paper.uid}): {exc}")
-
-    high_notability = [s for s in summaries if s.get("notability_score", 0) >= 7]
-    selected = high_notability if high_notability else summaries
-    selected.sort(key=lambda x: x.get("notability_score", 0), reverse=True)
-    top_papers = selected[:5]
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    md_path = out_dir / f"{date_str}_注目論文要約.md"
-    md_path.write_text(build_obsidian_markdown(date_str, top_papers), encoding="utf-8")
-
-    store.mark_seen(new_papers)
-    print(f"保存完了: {md_path}（新着 {len(new_papers)} 件 / 掲載 {len(top_papers)} 件）")
+    for domain in DOMAINS:
+        run_domain(client, store, out_dir, date_str, domain)
 
 
 if __name__ == "__main__":

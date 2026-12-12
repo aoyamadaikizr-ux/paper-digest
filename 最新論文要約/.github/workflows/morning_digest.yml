@@ -1,0 +1,44 @@
+name: Morning Paper Digest
+
+on:
+  schedule:
+    # UTC 22:00 = JST 翌朝 07:00 に毎日実行
+    - cron: "0 22 * * *"
+  # GitHub 画面から手動でテスト実行したいとき用
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run paper digest script
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python 最新論文要約/paper_digest.py
+
+      - name: Commit generated markdown and state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add 最新論文要約/ state/seen_papers.json
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "chore: add morning paper digest ($(TZ=Asia/Tokyo date +%Y-%m-%d))"
+            git push
+          fi

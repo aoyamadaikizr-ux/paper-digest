@@ -41,7 +41,7 @@ class DomainConfig:
 def _fetch_text(url: str, timeout: int = 25) -> str:
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "CardioEpilepsyPharmDigest/1.0 (mailto:researcher@example.com)"},
+        headers={"User-Agent": "CardioEpilepsyDrugDigest/1.0 (mailto:researcher@example.com)"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
@@ -60,7 +60,7 @@ def _extract_pmc_full_text(pmcid: str, email: str) -> str:
         "db": "pmc",
         "id": numeric_id,
         "retmode": "xml",
-        "tool": "cardio_epilepsy_pharm_digest",
+        "tool": "cardio_epilepsy_drug_digest",
         "email": email,
     }
     url = f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?{urllib.parse.urlencode(params)}"
@@ -87,7 +87,7 @@ def _extract_pmc_full_text(pmcid: str, email: str) -> str:
 
 def fetch_open_pubmed_pmc(
     query: str,
-    retmax: int = 10,
+    retmax: int = 12,
     email: str = "researcher@example.com",
 ) -> list[FullTextPaper]:
     base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -98,7 +98,7 @@ def fetch_open_pubmed_pmc(
         "retmax": str(retmax),
         "sort": "pub_date",
         "retmode": "json",
-        "tool": "cardio_epilepsy_pharm_digest",
+        "tool": "cardio_epilepsy_drug_digest",
         "email": email,
     }
     search_data = json.loads(_fetch_text(f"{base}/esearch.fcgi?{urllib.parse.urlencode(search_params)}"))
@@ -111,7 +111,7 @@ def fetch_open_pubmed_pmc(
         "db": "pubmed",
         "id": ",".join(pmids),
         "retmode": "xml",
-        "tool": "cardio_epilepsy_pharm_digest",
+        "tool": "cardio_epilepsy_drug_digest",
         "email": email,
     }
     root = ET.fromstring(_fetch_text(f"{base}/efetch.fcgi?{urllib.parse.urlencode(fetch_params)}"))
@@ -184,7 +184,7 @@ def build_summary_schema(domain_label: str) -> dict:
         "properties": {
             "notability_score": {
                 "type": "INTEGER",
-                "description": f"{domain_label}薬剤師にとっての注目度スコア（0〜10の整数）",
+                "description": f"{domain_label}の臨床・薬物療法における注目度スコア（0〜10の整数）",
             },
             "notability_reason": {
                 "type": "STRING",
@@ -255,7 +255,7 @@ def summarize_full_paper(
     body_text = _truncate_full_text(paper.full_text)
     schema = build_summary_schema(domain.label)
     prompt = f"""
-以下のオープンアクセス論文の本文を読み、{domain.focus_prompt}を優先的に抽出し、指定された8項目と注目度（0〜10点）を出力してください。
+以下のオープンアクセス論文の本文を読み、{domain.focus_prompt}に関する臨床実践・有効性・安全性・用法用量の情報を抽出し、指定された8項目と注目度（0〜10点）を出力してください。
 
 【出力ルール】
 1. 言語は日本語・英語を問いません。専門用語や論文中の表現・数値（HR、OR、RR、95%CI、p値、薬剤名、用量など）は分かりやすく正確な形でそのまま含めて構いません。
@@ -300,7 +300,7 @@ def build_obsidian_markdown(date_str: str, domain: DomainConfig, ranked_summarie
         "  - open-access",
         "---",
         "",
-        f"# {date_str} {domain.label}向け 注目論文要約",
+        f"# {date_str} {domain.label} 注目論文要約",
         "",
     ]
     if not ranked_summaries:
@@ -333,31 +333,31 @@ def build_obsidian_markdown(date_str: str, domain: DomainConfig, ranked_summarie
 DOMAINS: list[DomainConfig] = [
     DomainConfig(
         key="cardiology",
-        label="循環器薬剤師",
-        tag="循環器薬剤師",
+        label="循環器薬",
+        tag="循環器薬",
         file_suffix="注目論文要約.md",
-        focus_prompt="循環器薬剤師に関連する薬物療法・安全性・用量/切替/中止・臨床実践の情報",
+        focus_prompt="循環器薬（心不全・不整脈・冠動脈疾患・腫瘍循環器などの治療薬）",
         query=(
-            '("heart failure" OR "atrial fibrillation" OR "percutaneous coronary intervention" OR "cardio-oncology") '
-            'AND ("pharmacotherapy" OR "drug therapy" OR "anticoagulant" OR "antiplatelet" OR "sacubitril" OR "ARNIs" OR "cardiotoxicity" OR "adherence" OR "dosing")'
+            '("heart failure" OR "atrial fibrillation" OR "coronary" OR "cardiovascular" OR "cardio-oncology") '
+            'AND ("drug" OR "medication" OR "pharmacotherapy" OR "therapy" OR "treatment" OR "anticoagulant" OR "antiplatelet")'
         ),
     ),
     DomainConfig(
         key="epilepsy",
-        label="てんかん薬剤師",
-        tag="てんかん薬剤師",
+        label="てんかん薬",
+        tag="てんかん薬",
         file_suffix="てんかん注目論文要約.md",
-        focus_prompt="てんかん薬剤師に関連する抗てんかん発作薬（ASM）の選択・用量調整・TDM・薬物相互作用・有害事象・てんかん重積状態・臨床実践の情報",
+        focus_prompt="てんかん薬（抗てんかん発作薬・てんかん重積状態などの薬物療法）",
         query=(
-            '("epilepsy" OR "status epilepticus" OR "seizures") '
-            'AND ("antiseizure" OR "antiepileptic" OR "pharmacotherapy" OR "drug therapy" OR "therapeutic drug monitoring" OR "TDM" OR "drug interaction" OR "levetiracetam" OR "lacosamide" OR "perampanel" OR "brivaracetam" OR "valproate" OR "lamotrigine" OR "dosing")'
+            '("epilepsy" OR "seizure" OR "status epilepticus") '
+            'AND ("drug" OR "medication" OR "antiseizure" OR "antiepileptic" OR "pharmacotherapy" OR "therapy" OR "treatment")'
         ),
     ),
 ]
 
 
 def run_domain(client: genai.Client, store: SeenStore, out_dir: Path, date_str: str, domain: DomainConfig) -> None:
-    candidates = fetch_open_pubmed_pmc(domain.query, retmax=10)
+    candidates = fetch_open_pubmed_pmc(domain.query, retmax=12)
     new_papers = store.filter_new(candidates)
 
     summaries: list[dict] = []
@@ -368,7 +368,7 @@ def run_domain(client: genai.Client, store: SeenStore, out_dir: Path, date_str: 
         except Exception as exc:
             print(f"[WARN] 要約失敗 ({domain.key} / {paper.uid}): {exc}")
 
-    high_notability = [s for s in summaries if s.get("notability_score", 0) >= 7]
+    high_notability = [s for s in summaries if s.get("notability_score", 0) >= 6]
     selected = high_notability if high_notability else summaries
     selected.sort(key=lambda x: x.get("notability_score", 0), reverse=True)
     top_papers = selected[:5]

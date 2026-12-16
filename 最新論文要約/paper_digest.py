@@ -275,5 +275,6 @@ def build_summary_schema(domain_label: str) -> dict:
                 "description": "注目度の選定理由（自然な日本語で明快に記載）",
             },
             "background": {
-                "type": "STRING",
-                "description": "背景（自然な日本語で
+    "type": "STRING",
+    "description": "背景（自然な日本語で記載）",
+},

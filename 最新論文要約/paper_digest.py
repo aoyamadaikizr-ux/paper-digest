@@ -88,7 +88,7 @@ def _extract_pmc_full_text(pmcid: str, email: str) -> str:
 
 def fetch_open_pubmed_pmc(
     query: str,
-    retmax: int = 12,
+    retmax: int = 30,
     email: str = "researcher@example.com",
 ) -> list[FullTextPaper]:
     base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -157,19 +157,23 @@ def fetch_open_pubmed_pmc(
     return papers
 
 
-def _first_text(elem: ET.Element, paths: list[str]) -> str:
-    for path in paths:
-        found = elem.find(path)
-        if found is not None:
-            txt = _clean_ws("".join(found.itertext()))
-            if txt:
-                return txt
+def _local_name(tag: str) -> str:
+    return tag.split("}", 1)[-1] if "}" in tag else tag
+
+
+def _find_text_by_local(elem: ET.Element, target_names: list[str]) -> str:
+    for name in target_names:
+        for child in elem.iter():
+            if _local_name(child.tag) == name:
+                txt = _clean_ws("".join(child.itertext()))
+                if txt:
+                    return txt
     return ""
 
 
 def fetch_jstage_articles(
     ja_query: str,
-    retmax: int = 8,
+    retmax: int = 10,
     pubyear_from: int | None = None,
 ) -> list[FullTextPaper]:
     if not ja_query.strip():
@@ -191,21 +195,30 @@ def fetch_jstage_articles(
         print(f"[WARN] J-STAGE取得失敗 ({ja_query}): {exc}")
         return []
 
-    entries = root.findall(".//item") or root.findall(".//entry") or root.findall(".//article")
+    entries = [el for el in root.iter() if _local_name(el.tag) in ("entry", "item")]
     papers: list[FullTextPaper] = []
 
     for item in entries:
-        title = _first_text(item, [".//article_title/ja", ".//title/ja", ".//article_title", ".//title"])
-        journal = _first_text(item, [".//material_title/ja", ".//journal_title/ja", ".//material_title", ".//journal"])
-        pub_year = _first_text(item, [".//pubyear", ".//year", ".//published"])
-        abstract = _first_text(item, [".//abstract/ja", ".//abstract"])
-        link = _first_text(item, [".//article_link", ".//url", ".//link"])
+        title = _find_text_by_local(item, ["article_title", "title"])
+        journal = _find_text_by_local(item, ["material_title", "journal_title", "source"])
+        pub_year = _find_text_by_local(item, ["pubyear", "published", "updated", "year"])
+        abstract = _find_text_by_local(item, ["abstract", "summary", "description"])
+
+        link = ""
+        for child in item.iter():
+            if _local_name(child.tag) in ("article_link", "link", "url", "id"):
+                href = child.attrib.get("href", "").strip()
+                txt = _clean_ws("".join(child.itertext()))
+                candidate = href or txt
+                if candidate.startswith("http"):
+                    link = candidate
+                    break
 
         uid_raw = link or f"{journal}:{title}:{pub_year}"
         if not title or not uid_raw:
             continue
 
-        body_text = abstract if len(abstract) >= 120 else (f"{title}\n{abstract}".strip())
+        body_text = abstract if len(abstract) >= 80 else f"{title}\n{abstract}".strip()
         papers.append(
             FullTextPaper(
                 source="jstage",
@@ -233,6 +246,8 @@ class SeenStore:
         return [p for p in papers if p.uid and p.uid not in self.seen]
 
     def mark_seen(self, papers: list[FullTextPaper]) -> None:
+        if not papers:
+            return
         for p in papers:
             if p.uid:
                 self.seen.add(p.uid)
@@ -408,7 +423,7 @@ DOMAINS: list[DomainConfig] = [
             '("heart failure" OR "atrial fibrillation" OR "coronary" OR "cardiovascular" OR "cardio-oncology") '
             'AND ("drug" OR "medication" OR "pharmacotherapy" OR "therapy" OR "treatment" OR "anticoagulant" OR "antiplatelet")'
         ),
-        ja_query="心不全 OR 心房細動 OR 冠動脈 OR 循環器 薬物療法",
+        ja_query="心不全 薬物療法",
     ),
     DomainConfig(
         key="epilepsy",
@@ -420,7 +435,7 @@ DOMAINS: list[DomainConfig] = [
             '("epilepsy" OR "seizure" OR "status epilepticus") '
             'AND ("drug" OR "medication" OR "antiseizure" OR "antiepileptic" OR "pharmacotherapy" OR "therapy" OR "treatment")'
         ),
-        ja_query="てんかん OR 発作 OR 抗てんかん薬",
+        ja_query="てんかん 薬物療法",
     ),
     DomainConfig(
         key="pharmacy",
@@ -434,21 +449,26 @@ DOMAINS: list[DomainConfig] = [
             'OR "antimicrobial stewardship") '
             'AND ("hospital" OR "outpatient" OR "patient" OR "outcomes" OR "intervention" OR "safety")'
         ),
-        ja_query="薬剤師 薬物療法 OR ポリファーマシー OR 抗菌薬適正使用",
+        ja_query="薬剤師 薬物療法",
     ),
 ]
 
 
 def run_domain(client: genai.Client, store: SeenStore, out_dir: Path, date_str: str, domain: DomainConfig) -> None:
-    pubmed_papers = fetch_open_pubmed_pmc(domain.query, retmax=12)
-    jstage_papers = fetch_jstage_articles(domain.ja_query, retmax=8, pubyear_from=2025)
+    pubmed_papers = fetch_open_pubmed_pmc(domain.query, retmax=30)
+    jstage_papers = fetch_jstage_articles(domain.ja_query, retmax=10, pubyear_from=2025)
     candidates = pubmed_papers + jstage_papers
     new_papers = store.filter_new(candidates)
 
+    # 1回の実行でAPI負荷が高くなりすぎないよう未読上位10件を要約対象にする
+    target_papers = new_papers[:10]
+
     summaries: list[dict] = []
-    for paper in new_papers:
+    summarized_papers: list[FullTextPaper] = []
+    for paper in target_papers:
         try:
             summaries.append(summarize_full_paper(client, paper, domain=domain))
+            summarized_papers.append(paper)
             time.sleep(1.0)
         except Exception as exc:
             print(f"[WARN] 要約失敗 ({domain.key} / {paper.uid}): {exc}")
@@ -462,10 +482,11 @@ def run_domain(client: genai.Client, store: SeenStore, out_dir: Path, date_str: 
     md_path = out_dir / f"{date_str}_{domain.file_suffix}"
     md_path.write_text(build_obsidian_markdown(date_str, domain, top_papers), encoding="utf-8")
 
-    store.mark_seen(new_papers)
+    # 要約に成功した論文のみ既読として記録する
+    store.mark_seen(summarized_papers)
     print(
         f"[{domain.label}] 保存完了: {md_path} "
-        f"（PMC {len(pubmed_papers)}件 + J-STAGE {len(jstage_papers)}件 / 新着 {len(new_papers)}件 / 掲載 {len(top_papers)}件）"
+        f"（PMC {len(pubmed_papers)}件 + J-STAGE {len(jstage_papers)}件 / 新着 {len(new_papers)}件 / 要約成功 {len(summarized_papers)}件 / 掲載 {len(top_papers)}件）"
     )
 
 

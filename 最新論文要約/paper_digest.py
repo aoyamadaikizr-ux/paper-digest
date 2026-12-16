@@ -353,6 +353,19 @@ DOMAINS: list[DomainConfig] = [
             'AND ("drug" OR "medication" OR "antiseizure" OR "antiepileptic" OR "pharmacotherapy" OR "therapy" OR "treatment")'
         ),
     ),
+    DomainConfig(
+        key="pharmacy",
+        label="薬剤師",
+        tag="薬剤師",
+        file_suffix="薬剤師注目論文要約.md",
+        focus_prompt="薬剤師の臨床業務・薬物療法管理・服薬指導・チーム医療・抗菌薬適正使用・ポリファーマシー対策などの実践とエビデンス",
+        query=(
+            '("pharmacist" OR "pharmacists" OR "clinical pharmacy" OR "pharmaceutical care" '
+            'OR "medication therapy management" OR "medication reconciliation" OR "deprescribing" '
+            'OR "antimicrobial stewardship") '
+            'AND ("hospital" OR "outpatient" OR "patient" OR "outcomes" OR "intervention" OR "safety")'
+        ),
+    ),
 ]
 
 

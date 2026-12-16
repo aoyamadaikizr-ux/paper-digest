@@ -34,6 +34,7 @@ class DomainConfig:
     label: str
     tag: str
     query: str
+    ja_query: str
     file_suffix: str
     focus_prompt: str
 
@@ -156,6 +157,70 @@ def fetch_open_pubmed_pmc(
     return papers
 
 
+def _first_text(elem: ET.Element, paths: list[str]) -> str:
+    for path in paths:
+        found = elem.find(path)
+        if found is not None:
+            txt = _clean_ws("".join(found.itertext()))
+            if txt:
+                return txt
+    return ""
+
+
+def fetch_jstage_articles(
+    ja_query: str,
+    retmax: int = 8,
+    pubyear_from: int | None = None,
+) -> list[FullTextPaper]:
+    if not ja_query.strip():
+        return []
+
+    params: dict[str, str] = {
+        "service": "3",
+        "text": ja_query,
+        "count": str(retmax),
+    }
+    if pubyear_from is not None:
+        params["pubyearfrom"] = str(pubyear_from)
+
+    url = f"https://api.jstage.jst.go.jp/searchapi/do?{urllib.parse.urlencode(params)}"
+    try:
+        xml_text = _fetch_text(url, timeout=25)
+        root = ET.fromstring(xml_text)
+    except Exception as exc:
+        print(f"[WARN] J-STAGE取得失敗 ({ja_query}): {exc}")
+        return []
+
+    entries = root.findall(".//item") or root.findall(".//entry") or root.findall(".//article")
+    papers: list[FullTextPaper] = []
+
+    for item in entries:
+        title = _first_text(item, [".//article_title/ja", ".//title/ja", ".//article_title", ".//title"])
+        journal = _first_text(item, [".//material_title/ja", ".//journal_title/ja", ".//material_title", ".//journal"])
+        pub_year = _first_text(item, [".//pubyear", ".//year", ".//published"])
+        abstract = _first_text(item, [".//abstract/ja", ".//abstract"])
+        link = _first_text(item, [".//article_link", ".//url", ".//link"])
+
+        uid_raw = link or f"{journal}:{title}:{pub_year}"
+        if not title or not uid_raw:
+            continue
+
+        body_text = abstract if len(abstract) >= 120 else (f"{title}\n{abstract}".strip())
+        papers.append(
+            FullTextPaper(
+                source="jstage",
+                uid=f"jstage:{uid_raw}",
+                title=title,
+                journal=journal,
+                url=link or "https://www.jstage.jst.go.jp/",
+                published=pub_year,
+                abstract=abstract,
+                full_text=body_text,
+            )
+        )
+    return papers
+
+
 class SeenStore:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -255,12 +320,13 @@ def summarize_full_paper(
     body_text = _truncate_full_text(paper.full_text)
     schema = build_summary_schema(domain.label)
     prompt = f"""
-以下のオープンアクセス論文の本文を読み、{domain.focus_prompt}に関する臨床実践・有効性・安全性・用法用量の情報を抽出し、指定された8項目と注目度（0〜10点）を出力してください。
+以下のオープンアクセス論文の本文または抄録・記事情報を読み、{domain.focus_prompt}に関する臨床実践・有効性・安全性・用法用量の情報を抽出し、指定された8項目と注目度（0〜10点）を出力してください。
 
 【出力ルール】
 1. 言語は日本語・英語を問いません。専門用語や論文中の表現・数値（HR、OR、RR、95%CI、p値、薬剤名、用量など）は分かりやすく正確な形でそのまま含めて構いません。
-2. 本文に記載がない項目は推測せず「記載なし / Not stated in text」のように明記してください。
+2. 本文・抄録に記載がない項目は推測せず「記載なし / Not stated in text」のように明記してください。
 
+Source: {paper.source}
 Title: {paper.title}
 Journal: {paper.journal}
 Published: {paper.published}
@@ -269,7 +335,7 @@ URL: {paper.url}
 === Abstract ===
 {paper.abstract}
 
-=== Full Text ===
+=== Full Text / Article Content ===
 {body_text}
 """.strip()
 
@@ -287,6 +353,7 @@ URL: {paper.url}
     parsed["journal"] = paper.journal
     parsed["url"] = paper.url
     parsed["published"] = paper.published
+    parsed["source"] = paper.source
     return parsed
 
 
@@ -311,7 +378,7 @@ def build_obsidian_markdown(date_str: str, domain: DomainConfig, ranked_summarie
         lines.extend([
             f"## {idx}. {item['title']}（注目度: {item['notability_score']}/10）",
             "",
-            f"- **掲載誌**: {item['journal']} | **公開**: {item['published'] or '不明'}",
+            f"- **掲載誌**: {item['journal']} | **公開**: {item['published'] or '不明'} | **ソース**: {item.get('source', '')}",
             f"- **本文URL**: {item['url']}",
             f"- **注目理由**: {item['notability_reason']}",
             "",
@@ -341,6 +408,7 @@ DOMAINS: list[DomainConfig] = [
             '("heart failure" OR "atrial fibrillation" OR "coronary" OR "cardiovascular" OR "cardio-oncology") '
             'AND ("drug" OR "medication" OR "pharmacotherapy" OR "therapy" OR "treatment" OR "anticoagulant" OR "antiplatelet")'
         ),
+        ja_query="心不全 OR 心房細動 OR 冠動脈 OR 循環器 薬物療法",
     ),
     DomainConfig(
         key="epilepsy",
@@ -352,6 +420,7 @@ DOMAINS: list[DomainConfig] = [
             '("epilepsy" OR "seizure" OR "status epilepticus") '
             'AND ("drug" OR "medication" OR "antiseizure" OR "antiepileptic" OR "pharmacotherapy" OR "therapy" OR "treatment")'
         ),
+        ja_query="てんかん OR 発作 OR 抗てんかん薬",
     ),
     DomainConfig(
         key="pharmacy",
@@ -365,12 +434,15 @@ DOMAINS: list[DomainConfig] = [
             'OR "antimicrobial stewardship") '
             'AND ("hospital" OR "outpatient" OR "patient" OR "outcomes" OR "intervention" OR "safety")'
         ),
+        ja_query="薬剤師 薬物療法 OR ポリファーマシー OR 抗菌薬適正使用",
     ),
 ]
 
 
 def run_domain(client: genai.Client, store: SeenStore, out_dir: Path, date_str: str, domain: DomainConfig) -> None:
-    candidates = fetch_open_pubmed_pmc(domain.query, retmax=12)
+    pubmed_papers = fetch_open_pubmed_pmc(domain.query, retmax=12)
+    jstage_papers = fetch_jstage_articles(domain.ja_query, retmax=8, pubyear_from=2025)
+    candidates = pubmed_papers + jstage_papers
     new_papers = store.filter_new(candidates)
 
     summaries: list[dict] = []
@@ -391,7 +463,10 @@ def run_domain(client: genai.Client, store: SeenStore, out_dir: Path, date_str: 
     md_path.write_text(build_obsidian_markdown(date_str, domain, top_papers), encoding="utf-8")
 
     store.mark_seen(new_papers)
-    print(f"[{domain.label}] 保存完了: {md_path}（新着 {len(new_papers)} 件 / 掲載 {len(top_papers)} 件）")
+    print(
+        f"[{domain.label}] 保存完了: {md_path} "
+        f"（PMC {len(pubmed_papers)}件 + J-STAGE {len(jstage_papers)}件 / 新着 {len(new_papers)}件 / 掲載 {len(top_papers)}件）"
+    )
 
 
 def main() -> None:

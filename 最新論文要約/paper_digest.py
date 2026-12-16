@@ -330,7 +330,7 @@ def summarize_full_paper(
     client: genai.Client,
     paper: FullTextPaper,
     domain: DomainConfig,
-    model: str = "gemini-2.5-flash",
+    model: str = "gemini-3.5-flash-lite",
 ) -> dict:
     body_text = _truncate_full_text(paper.full_text)
     schema = build_summary_schema(domain.label)

@@ -335,7 +335,7 @@ DOMAINS: list[DomainConfig] = [
         key="cardiology",
         label="循環器薬",
         tag="循環器薬",
-        file_suffix="注目論文要約.md",
+        file_suffix="循環器注目論文要約.md",
         focus_prompt="循環器薬（心不全・不整脈・冠動脈疾患・腫瘍循環器などの治療薬）",
         query=(
             '("heart failure" OR "atrial fibrillation" OR "coronary" OR "cardiovascular" OR "cardio-oncology") '

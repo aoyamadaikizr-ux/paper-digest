@@ -26,6 +26,7 @@
     "jstage:https://www.jstage.jst.go.jp/article/ojjscn/57/4/57_307/_article https://www.jstage.jst.go.jp/article/ojjscn/57/4/57_307/_article/-char/ja/",
     "jstage:https://www.jstage.jst.go.jp/article/ojjscn/57/5/57_382/_article https://www.jstage.jst.go.jp/article/ojjscn/57/5/57_382/_article/-char/ja/",
     "jstage:https://www.jstage.jst.go.jp/article/ptkanbloc/45/0/45_369/_article https://www.jstage.jst.go.jp/article/ptkanbloc/45/0/45_369/_article/-char/ja/",
+    "jstage:https://www.jstage.jst.go.jp/article/rinketsu/66/9/66_1094/_article https://www.jstage.jst.go.jp/article/rinketsu/66/9/66_1094/_article/-char/ja/",
     "jstage:https://www.jstage.jst.go.jp/article/shinzo/57/10/57_1030/_article https://www.jstage.jst.go.jp/article/shinzo/57/10/57_1030/_article/-char/ja/",
     "jstage:https://www.jstage.jst.go.jp/article/shinzo/57/5/57_439/_article https://www.jstage.jst.go.jp/article/shinzo/57/5/57_439/_article/-char/ja/",
     "jstage:https://www.jstage.jst.go.jp/article/shinzo/57/9/57_870/_article https://www.jstage.jst.go.jp/article/shinzo/57/9/57_870/_article/-char/ja/",
@@ -184,6 +185,8 @@
     "pmc:PMC13884657",
     "pmc:PMC13884667",
     "pmc:PMC13884785",
-    "pmc:PMC13885124"
+    "pmc:PMC13885124",
+    "pmc:PMC13889431",
+    "pmc:PMC13889443"
   ]
 }
